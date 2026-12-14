@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.swp
+
+# 训练输出与日志
+*.log
+outputs/
+exp/
+runs/
+wandb/
+
+# 系统文件
+.DS_Store
+Thumbs.db
