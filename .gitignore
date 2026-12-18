@@ -30,3 +30,17 @@ wandb/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 训练输出与日志
+Log/
+result/
+pre_result/
+
+# 数据预处理缓存
+data/*/processed/
+
+# 融合权重实验产出
+experiments/fusion_analysis/logs/
+experiments/fusion_analysis/outputs/weights/*.pkl
+experiments/fusion_analysis/Log/
+experiments/fusion_analysis/outputs/ckpt_snapshots/

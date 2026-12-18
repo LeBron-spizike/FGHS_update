@@ -28,20 +28,6 @@ def args_parser():
     parser.add_argument("--mol_gnn_type", default='gin', type=str)
     parser.add_argument("--mol_batch_norm", default=1, type=int)
     parser.add_argument("--mol_pretrain_load_path", default=None)
-    
-    #modify-MLFGNN
-    # fingerprint view + cross-attention
-    parser.add_argument("--use_fp_view", default=1, type=int,
-                        help="Use fingerprint as the 3rd view and fuse via cross-attention")
-    parser.add_argument("--fp_dim", default=2214, type=int,
-                        help="Input dim of fingerprint vector (e.g., Morgan+PubChem+ErG)")
-    parser.add_argument("--fp_proj_dim", default=300, type=int,
-                        help="Projected dim for FP encoder (usually = emb_dim)")
-    parser.add_argument("--fp_drop", default=0.1, type=float)
-    parser.add_argument("--xattn_heads", default=4, type=int)
-    parser.add_argument("--xattn_layers", default=1, type=int)
-
-
 
     # relation net
     parser.add_argument("--rel_layer", default=2, type=int)
@@ -127,6 +113,18 @@ def args_parser():
     
     parser.add_argument("--align_element_w", default=1.0, type=float,
                         help="Weight of structure-element alignment term")
+
+    # modify-gate-balance: 门控防坍塌（默认全 0，保持与原行为完全一致，便于消融对照）
+    parser.add_argument("--gate_temperature", default=1.0, type=float,
+                        help="Temperature applied to gate logits before softmax (>1 softens)")
+    parser.add_argument("--gate_entropy_w", default=0.0, type=float,
+                        help="Weight of gate entropy bonus (encourages non-collapsed alpha)")
+    parser.add_argument("--gate_balance_w", default=0.0, type=float,
+                        help="Weight of batch-level view-usage balance loss")
+    parser.add_argument("--gate_view_drop", default=0.0, type=float,
+                        help="Probability of dropping one view's logit during training only")
+    parser.add_argument("--gate_warmup_ratio", default=0.0, type=float,
+                        help="Fraction of episodes before gate regularizers ramp up (0=immediate)")
 
 
     args = parser.parse_args()

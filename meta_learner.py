@@ -265,6 +265,10 @@ class MetaLearner:
             sampled_task.unsqueeze(0)
         )
 
+        # modify-gate-balance: 读取本次（外层）forward 累积的门控正则项。
+        # 通过 clone 的 module 读取，保留到原始 meta 参数的二阶计算图。
+        gate_reg = model.module.tri_view_fusion.gate_regularization()
+
         eval_cls_loss = self.cls_criterion(q_logit, q_label)
 
         # modify-view-align
@@ -280,12 +284,34 @@ class MetaLearner:
             G = r + self.gamma * G
             returns.insert(0, G)
 
-        return eval_loss, graph_f, returns, probs
+        return eval_loss, graph_f, returns, probs, gate_reg
+
+    def _gate_warmup_factor(self, epoch):
+        """门控正则的 warmup 调度：前 gate_warmup_ratio 比例 episode 为 0，之后线性升到 1。
+
+        借鉴 ACL 2026 三路门控混合的结论：过早施加熵/均衡正则会伤害主任务收敛，
+        因此先让门控找到强视图，再逐步施加"刹车"防止饱和坍塌。
+        """
+        a = self.args
+        ratio = float(getattr(a, 'gate_warmup_ratio', 0.0) or 0.0)
+        if ratio <= 0.0:
+            return 1.0
+        total = int(getattr(a, 'episode', 0) or 0)
+        if total <= 0:
+            return 1.0
+        start = int(total * min(max(ratio, 0.0), 0.99))
+        if epoch <= start:
+            return 0.0
+        return min(1.0, (epoch - start) / max(1.0, float(total - start)))
 
     def train_step(self, epoch, logger_path):
+        # modify-gate-balance: 把当前 warmup 系数写到共享 args，clone 出的模型可读到
+        self.args._gate_warmup = self._gate_warmup_factor(epoch)
+
         selected_ids, selected_tasks, selected_prob = self.sample_tasks(epoch)
 
         eval_losses = []
+        gate_reg_losses = []
         graph_f1s, graph_f2s = [], []
         returns = None
         probs = None
@@ -301,7 +327,7 @@ class MetaLearner:
             gro_adj2
         ) in zip(selected_ids, selected_tasks):
 
-            eval_loss1, graph_f1, returns1, probs1 = self.update_inner(
+            eval_loss1, graph_f1, returns1, probs1, gate_reg1 = self.update_inner(
                 s_data1,
                 q_data1,
                 task_id,
@@ -309,7 +335,7 @@ class MetaLearner:
                 gro_adj1
             )
 
-            eval_loss2, graph_f2, returns2, probs2 = self.update_inner(
+            eval_loss2, graph_f2, returns2, probs2, gate_reg2 = self.update_inner(
                 s_data2,
                 q_data2,
                 task_id,
@@ -318,6 +344,7 @@ class MetaLearner:
             )
 
             eval_losses += [eval_loss1, eval_loss2]
+            gate_reg_losses += [gate_reg1, gate_reg2]
             graph_f1s.append(graph_f1)
             graph_f2s.append(graph_f2)
 
@@ -344,6 +371,12 @@ class MetaLearner:
         # eval_losses already contain view alignment loss if use_view_align=1.
         # Therefore, do not add align_loss again here.
         loss = loss_cls + loss_contr * self.args.contr_w
+
+        # modify-gate-balance: 注入门控防坍塌正则（已含 warmup 系数，关闭时为 0）
+        if gate_reg_losses:
+            gate_reg = torch.stack([g for g in gate_reg_losses if torch.is_tensor(g)]).mean() \
+                if any(torch.is_tensor(g) for g in gate_reg_losses) else 0.0
+            loss = loss + gate_reg
 
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.maml.parameters(), 1)

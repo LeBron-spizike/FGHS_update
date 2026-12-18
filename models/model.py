@@ -33,10 +33,17 @@ class StableTransformerBlock(nn.Module):
 
     def forward(self, x, key_padding_mask=None):
         # x: [B, L, D]
+        # modify-fix-double-backward
+        # need_weights=True forces nn.MultiheadAttention to use the explicit math
+        # implementation (baddbmm + softmax) instead of the fused
+        # _scaled_dot_product_efficient_attention kernel. The fused kernel has no
+        # double-backward, which MAML's second-order meta-gradient (create_graph=True)
+        # requires -> "derivative for aten::_scaled_dot_product_efficient_attention_backward
+        # is not implemented". The returned attention weights are unused here.
         attn_out, _ = self.attn(
             x, x, x,
             key_padding_mask=key_padding_mask,
-            need_weights=False
+            need_weights=True
         )
         x = self.norm1(x + attn_out)
 
@@ -120,8 +127,23 @@ class SMILESTransformerEncoder(nn.Module):
 
 # modify-seq-view
 class TriViewFusion(nn.Module):
-    def __init__(self, emb_dim, dropout=0.1):
+    """三视图门控融合。
+
+    modify-gate-balance：在原始 softmax 门控之上Added三项可选的防坍塌机制，
+    默认全部关闭（权重为 0 / 温度为 1），完全兼容旧行为：
+
+    * 温度 softmax：logits / temperature，>1 让 alpha 更平滑，缓解饱和；
+    * 视图丢弃：训练期以 gate_view_drop 概率屏蔽某一视图的 logit（推理/采集时不启用），
+      迫使弱视图也获得梯度，打破 winner-take-all；
+    * 熵奖励 + batch 层均衡：把 gate_entropy / gate_balance 暴露成属性，
+      由 meta_learner.train_step 按 warmup 调度加入总损失。
+      只约束 batch 平均使用率，不破坏逐样本自适应。
+    """
+
+    def __init__(self, emb_dim, dropout=0.1, args=None):
         super(TriViewFusion, self).__init__()
+
+        self.args = args
 
         self.gate = nn.Sequential(
             nn.Linear(emb_dim * 3, emb_dim),
@@ -137,6 +159,31 @@ class TriViewFusion(nn.Module):
             nn.Linear(emb_dim, emb_dim)
         )
 
+        # 供 train_step 读取的正则量（每次 forward 覆盖，需保留计算图）
+        self.gate_entropy = None
+        self.gate_balance = None
+
+    def gate_regularization(self):
+        """返回本次 forward 累积的门控正则项（标量，带梯度）；关闭时返回 0。"""
+        a = self.args
+        reg = None
+        warmup = getattr(a, '_gate_warmup', 1.0)
+
+        if (a is not None and getattr(a, 'gate_entropy_w', 0.0) > 0
+                and self.gate_entropy is not None):
+            term = -float(a.gate_entropy_w) * self.gate_entropy * warmup
+            reg = term if reg is None else reg + term
+
+        if (a is not None and getattr(a, 'gate_balance_w', 0.0) > 0
+                and self.gate_balance is not None):
+            term = float(a.gate_balance_w) * self.gate_balance * warmup
+            reg = term if reg is None else reg + term
+
+        if reg is None:
+            # 无正则时给出零张量，保持与 loss 的dtype/device一致且不携带梯度
+            return torch.zeros((), device=self.gate[0].weight.device)
+        return reg
+
     def forward(self, z_struct, z_element, z_seq):
         """
         z_struct:  [B, D]
@@ -144,7 +191,29 @@ class TriViewFusion(nn.Module):
         z_seq:     [B, D]
         """
         z_cat = torch.cat([z_struct, z_element, z_seq], dim=-1)
-        alpha = torch.softmax(self.gate(z_cat), dim=-1)
+        logits = self.gate(z_cat)
+        a = self.args
+
+        temp = float(getattr(a, 'gate_temperature', 1.0) or 1.0) if a is not None else 1.0
+        temp = max(temp, 1e-3)
+
+        drop_p = float(getattr(a, 'gate_view_drop', 0.0) or 0.0) if a is not None else 0.0
+        if self.training and drop_p > 0.0:
+            # 整个 batch 随机丢弃一个视图（modality dropout）；
+            # 推理/采集阶段 model.eval()，此处不触发，保证采集到的 alpha 真实。
+            if torch.rand((), device=logits.device).item() < drop_p:
+                dropped = torch.randint(0, 3, (1,), device=logits.device).item()
+                mask = torch.ones_like(logits)
+                mask[:, dropped] = 0.0
+                logits = logits * mask - (1.0 - mask) * 1e9
+
+        alpha = torch.softmax(logits / temp, dim=-1)
+
+        # 正则量始终在 alpha 上计算并保存，是否计入 loss 由 train_step 的权重决定
+        eps = 1e-8
+        self.gate_entropy = -(alpha * (alpha + eps).log()).sum(dim=-1).mean()
+        mean_alpha = alpha.mean(dim=0)                       # [3] batch 平均使用率
+        self.gate_balance = ((mean_alpha - 1.0 / 3.0) ** 2).sum()
 
         z = (
             alpha[:, 0:1] * z_struct +
@@ -206,9 +275,11 @@ class KRGTS(nn.Module):
         ).to(device)
 
         # modify-seq-view: tri-view adaptive fusion
+        # modify-gate-balance: 传入 args 以启用可选的门控防坍塌机制
         self.tri_view_fusion = TriViewFusion(
             emb_dim=args.emb_dim,
-            dropout=args.fusion_dropout
+            dropout=args.fusion_dropout,
+            args=args
         ).to(device)
 
         #modify-element*                                    
