@@ -125,6 +125,9 @@ def args_parser():
                         help="Probability of dropping one view's logit during training only")
     parser.add_argument("--gate_warmup_ratio", default=0.0, type=float,
                         help="Fraction of episodes before gate regularizers ramp up (0=immediate)")
+    parser.add_argument("--gate_alpha_floor", default=0.0, type=float,
+                        help="Minimum weight per view after softmax (0=disabled). "
+                             "alpha = (1-3*floor)*alpha + floor, keeps sum=1")
 
 
     args = parser.parse_args()

@@ -113,6 +113,7 @@ def add_common_args(parser: argparse.ArgumentParser):
     parser.add_argument('--gate_balance_w', default=0.0, type=float)
     parser.add_argument('--gate_view_drop', default=0.0, type=float)
     parser.add_argument('--gate_warmup_ratio', default=0.0, type=float)
+    parser.add_argument('--gate_alpha_floor', default=0.0, type=float)
     return parser
 
 

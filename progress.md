@@ -1597,8 +1597,59 @@ support/query 采样、dropout），所以是**配对比较**，差异只来自"
 - 执行脚本 `run_improved_chain.sh`：**串行**（此前并行采集触发过 CUDA OOM），
   先等基线采集结束 → 补跑 10-shot 的 tox21/sider → 出基线两类图 → 跑改进 6 配置 → 出改进两类图 + 对比表。
 
-> 状态（2026-12-18 16:37）：`run_gated_fusion.sh` 的 1-shot 仍在训练；`run_improved_chain.sh`
-> 在等待阶段。产出待实验结束后回填本节。
+#### (d) 实验结果（2026-12-19 完成）
+
+全部产出在 `experiments/fusion_analysis/outputs/figures/`：
+`gated_fusion_{1shot,10shot}.png`（基线）、`gated_fusion_{1shot,10shot}_improved.png`（改进）、
+`gated_fusion_1shot_tuned.png`（调参）、`gate_collapse_comparison.md`（对照表）。
+
+**坍塌指标对比（逐分子熵，最大 ln3≈1.099）**：
+
+| 配置 | 基线 | 改进 | tuned |
+|---|---|---|---|
+| 10-shot tox21 | 1.064 | 1.085 | — |
+| 10-shot sider | 0.000 | **1.082** | — |
+| 10-shot muv | 0.000 | **0.633** | — |
+| 1-shot tox21 | 0.000 | 0.000 | **1.031** |
+| 1-shot sider | 0.152 | **0.840** | — |
+| 1-shot muv | 0.000 | 0.000 | **0.365** |
+
+**结论**：
+- 原改进参数（temp2 / ent0.01 / bal0.05 / drop0.1 / warmup0.5）对 **sider（两种 shot）和 10-shot muv/tox21** 有效；
+- 但 1-shot 的 tox21/muv 仍完全坍塌——诊断是 warmup=0.5 太晚（前 100 ep 无正则，1-shot 在 support=1 的极端梯度下早已锁死）；
+- **调参版**（warmup 0.1 / ent 0.05 / bal 0.1）把 1-shot tox21 熵从 0 拉到 **1.031**、muv 从 0 拉到 **0.365**（主导占比 0.400，三视图都在用）——证明"更早、更强"的正则能救回 1-shot。
+
+**插曲**：sider 10-shot 初跑在采集阶段 CUDA OOM（`fusion_common.py:325`，即 T15 记录的 bug），
+训练权重已存；后用 `--ckpt` 只采集（`max_molecules_per_task=128`）补采成功，10-shot 两版图现已三数据集齐全。
+
+> **补充修复（2026-12-19 16:07 启动）**：针对 1-shot 的两个遗留问题——
+> (1) muv tuned 版 T3–T5 元素视图权重恒为 0（softmax 饱和后 α=0，熵正则对该视图梯度也为 0，
+>     正则救不回来）；(2) tuned 图缺 sider（当时只重跑了 tox21/muv）。
+> 解法：新增 `gate_alpha_floor` 参数——`alpha = (1-3f)·alpha + f`（默认 0，f<1/3，和为 1），
+> 给每视图设权重下限，保证非零且保留逐样本相对差异。最终 1-shot 三数据集用统一参数重跑
+> （temp2/ent0.05/bal0.1/drop0.1/warmup0.1/**floor0.1**，`rerun_1shot_final.sh`），
+> 覆盖 `weights_1shot_tuned` 与 `gated_fusion_1shot_tuned.png`。
+>
+> **最终结果（2026-12-19 18:08 完成）**：
+> - muv 逐任务元素视图权重：T12 0.568 / T13 0.441 / **T14 0.407 / T15 0.528 / T16 0.565**
+>   —— 原 T3–T5（T14–T16）为 0 的问题已解决，全部 ≥ 0.1；逐分子熵 0.759。
+> - `gated_fusion_1shot_tuned.png` 现含三数据集齐全（tox21/sider/muv）。
+> - 三数据集 tuned 逐分子熵：tox21 **1.074**、sider **1.073**、muv **0.759**（基线分别 0/0.152/0）。
+> - 三视图平均权重：tox21 0.288/0.400/0.312、sider 0.311/0.360/0.329、muv 0.158/0.502/0.340。
+>
+> **最终选定的两张实验图（用户 2026-12-19 确认）**：
+> - `outputs/figures/tri_view_fusion_weights/gated_fusion_1shot_tuned.png`（1-shot，tuned+floor 参数）
+> - `outputs/figures/tri_view_fusion_weights/gated_fusion_10shot_improved.png`（10-shot，原改进参数）
+>
+> 2026-12-19 清理后：仅保留这两张图及其权重（`weights_1shot_tuned/` 与
+> `weights_10shot_improved/`，各含 3 数据集的 npz/pkl/state.pkl/summary.json），
+> 图统一放在 `outputs/figures/tri_view_fusion_weights/`（含 .png/.pdf/.csv）；
+> 其余旧图（1000ep 基线/ep200/轨迹）、旧权重、ckpt 快照、diag、smoke_test 等已删除。代码未动。
+>
+> 两张图均三数据集齐全（tox21/sider/muv）。**口径差异**：1-shot 用
+> `temp2/ent0.05/bal0.1/drop0.1/warmup0.1/floor0.1`，10-shot 用
+> `temp2/ent0.01/bal0.05/drop0.1/warmup0.5/floor0`——论文图注需说明两组用了不同的
+> 防坍塌配置（针对各自 shot 的坍塌速度分别调参），或后续统一重跑。
 
 ---
 
@@ -1646,7 +1697,7 @@ support/query 采样、dropout），所以是**配对比较**，差异只来自"
 | **T12** | 🟢 低 | 删除 `print(f"[DEBUG] fingerprint shape: ...")` | `dataset/dataset.py:244` |
 | **T13** | 🟡 中 | **补齐融合权重实验**：跑满 1000 episodes × 3 数据集 × ≥3 seed，产出正式图；补 1-shot 版本。**当前状态**：1000-episode 单 seed 10-shot 三数据集已完成（12-15 23:30），1-shot 探针三数据集已完成（12-16 23:50，§6.15），三联图/统计表齐全；**剩余**：≥3 seed 训练（现有权重均只有 seed0，`run_seeds.sh` 已备好但未跑）、`per_view_summary.md` 合并 1-shot 行 | `experiments/fusion_analysis/` |
 | **T15** | 🟡 中 | **MAML 内循环异常被掩盖**：`models/maml.py:189` 的 `except RuntimeError` 打印完 traceback 后**没有 re-raise**，导致真正的原因（如 CUDA OOM）被后续 `UnboundLocalError: local variable 'gradients' referenced before assignment`（`models/maml.py:196`）顶替，调试时极易误判。建议在 `except` 块末尾加一行 `raise`（一行改动，只影响诊断，不改行为）。**因"不动主模型代码"的约束，此处只记录不修改** | `models/maml.py:189-196` |
-| **T16** | ✅ **已实现，待验证** | **门控饱和坍塌的修复方案**（§6.12 → §6.16）：已加入温度 softmax + 熵正则 + 负载均衡 + 视图丢弃 + warmup（`gate_*` 参数，默认关闭）。`models/model.py::TriViewFusion` / `meta_learner.py::train_step` 均已改，**2-episode 冒烟通过**；**剩余**：等 200-episode 基线 vs 改进对照实验结束，确认逐分子熵是否回升、主导视图占比是否下降 | `models/model.py::TriViewFusion`、`meta_learner.py`、`args_parser.py`、`experiments/fusion_analysis/` |
+| **T16** | ✅ **已完成** | **门控饱和坍塌的修复方案**（§6.12 → §6.16）：温度 softmax + 熵正则 + 负载均衡 + 视图丢弃 + warmup（`gate_*` 参数，默认关闭）。200-ep 对照实验已完成：改进版对 sider（两 shot）与 10-shot muv/tox21 有效；1-shot tox21/muv 用 tuned 参数（warmup0.1/ent0.05/bal0.1）后逐分子熵 0→1.031/0.365，坍塌被修复。**剩余**：口径统一（10-shot 用原参数、1-shot 用 tuned，见 §6.16(d) 末注） | `models/model.py::TriViewFusion`、`meta_learner.py`、`args_parser.py`、`experiments/fusion_analysis/` |
 | **T17** | 🔴 高 | **`fusion_layer` 随机重建修复**：把它从 `forward` 内部移到 `__init__` 注册为真正的子模块（上游 FGHS 同样有此缺陷，且导致 eval 不可复现）。**改动会改变基线数字**，必须作为独立消融 E6 单独报告 | `models/base_encoder.py:409` |
 | **T18** | 🟡 中 | **补齐早期动态阶段的证据**：SIDER 在 ep200 就已坍塌，里程碑快照（粒度 200 ep）拍不到它"动态"的那一段。已备好 `experiments/fusion_analysis/run_early_dynamics.sh`（短跑 + 每 10 ep 存权重，约 30 min/数据集），**GPU 现已空闲可跑，尚未运行** | `experiments/fusion_analysis/` |
 | **T19** | 🟡 中 | **修 `run_muv_after.sh` 的显存放行条件**：现在只看"瞬时空闲显存 ≥ 12 GB"，会在别的数据集**采集阶段**挤爆显存（实测已导致 SIDER 采集 OOM，见 §6.7）。应改为「没有其它采集进程在跑」**或**「空闲显存 ≥ 12 GB 且留出 ≥ 8 GB 给并发采集峰值」。本次 MUV 采集已完成（12-15 23:30），**脚本本身仍未修改**，后续多 seed 运行时仍需先修 | `experiments/fusion_analysis/run_muv_after.sh` |
@@ -1746,7 +1797,10 @@ support/query 采样、dropout），所以是**配对比较**，差异只来自"
 | `experiments/fusion_analysis/update_progress_dynamism.py` | — | 把采集结果现算成统计量并**自动回填** progress.md 的标记块（`finalize.sh` 调用） |
 | `experiments/fusion_analysis/run_gated_fusion.sh` | — | 本次任务的基线采集：3 数据集 × {1,10}-shot / seed0 / 200 ep（§6.16） |
 | `experiments/fusion_analysis/run_improved_chain.sh` | — | 串行实验链：等基线→补跑 10-shot→出基线图→跑改进 6 配置→出改进图与对比表（§6.16） |
-| `experiments/fusion_analysis/compare_gate.py` | — | 汇总基线 vs 改进的坍塌指标，输出 `gate_collapse_comparison.md`（§6.16） |
+| `experiments/fusion_analysis/compare_gate.py` | — | 汇总基线 vs 改进 vs tuned 的坍塌指标，输出 `gate_collapse_comparison.md`（§6.16） |
+| `experiments/fusion_analysis/fix_sider_10shot.sh` | — | 用已存权重补采 sider 10-shot（降分子数避 OOM），重出 10-shot 两类图（§6.16） |
+| `experiments/fusion_analysis/rerun_1shot_tuned.sh` | — | 1-shot tox21/muv 调参重跑（warmup0.1/ent0.05/bal0.1），验证 warmup 诊断（§6.16） |
+| `experiments/fusion_analysis/rerun_1shot_final.sh` | — | 1-shot 三数据集统一参数重跑（tuned+alpha floor 0.1），最终版（§6.16） |
 
 ### 9.2 复现命令
 

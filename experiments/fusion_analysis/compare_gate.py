@@ -19,6 +19,7 @@ FIG = os.path.join(HERE, 'outputs', 'figures')
 PAIRS = {
     'baseline': 'outputs/weights_{shot}shot_final',
     'improved': 'outputs/weights_{shot}shot_improved',
+    'tuned': 'outputs/weights_{shot}shot_tuned',
 }
 DATASETS = ('tox21', 'sider', 'muv')
 SHOTS = (10, 1)

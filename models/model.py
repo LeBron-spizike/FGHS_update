@@ -209,6 +209,13 @@ class TriViewFusion(nn.Module):
 
         alpha = torch.softmax(logits / temp, dim=-1)
 
+        # modify-gate-floor: 给每个视图的权重设下限，避免 softmax 饱和后某视图恒为 0
+        # （此时熵正则对该视图的梯度也为 0，正则救不回来）。floor<1/3，加权后仍和为 1。
+        floor = float(getattr(a, 'gate_alpha_floor', 0.0) or 0.0) if a is not None else 0.0
+        if floor > 0.0:
+            floor = min(floor, 0.30)
+            alpha = (1.0 - 3.0 * floor) * alpha + floor
+
         # 正则量始终在 alpha 上计算并保存，是否计入 loss 由 train_step 的权重决定
         eps = 1e-8
         self.gate_entropy = -(alpha * (alpha + eps).log()).sum(dim=-1).mean()

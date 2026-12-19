@@ -67,6 +67,7 @@ def main():
         'gate_balance_w': args.gate_balance_w,
         'gate_view_drop': args.gate_view_drop,
         'gate_warmup_ratio': args.gate_warmup_ratio,
+        'gate_alpha_floor': args.gate_alpha_floor,
     })
 
     device = torch.device(
